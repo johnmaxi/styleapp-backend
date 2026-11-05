@@ -2,6 +2,8 @@
 const pool   = require("../db/db");
 const bcrypt = require("bcryptjs");
 const jwt    = require("jsonwebtoken");
+const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 
 // Email service — carga con fallback para evitar crash si no existe
 let emailService = null;
@@ -18,13 +20,22 @@ function sendEmail(method, args) {
     }
   } catch {}
 }
+
+// ── Transportador de email para recuperar contraseña ─────────────────────
+const transporter = nodemailer.createTransport({
+  service: "gmail",
+  auth: {
+    user: process.env.MAIL_USER,
+    pass: process.env.MAIL_PASS,
+  },
+});
+
 const VALID_ROLES        = ["client", "barber", "estilista", "quiropodologo", "admin"];
 const PROFESSIONAL_ROLES = ["barber", "estilista", "quiropodologo"];
 
 // ── Notificar al admin cuando se registra un profesional ──────────────────
 async function notifyAdminNewProfessional(professional) {
   try {
-    // Obtener todos los admins con push_token
     const admins = await pool.query(
       `SELECT push_token FROM users WHERE role='admin' AND push_token IS NOT NULL`
     );
@@ -67,7 +78,8 @@ exports.register = async (req, res) => {
       return res.status(400).json({ ok: false, error: `Rol invalido. Permitidos: ${VALID_ROLES.join(", ")}` });
     }
 
-    const existing = await pool.query(`SELECT id FROM users WHERE email=$1`, [email]);
+    // FIX: comparar email en minúsculas para evitar duplicados por capitalización
+    const existing = await pool.query(`SELECT id FROM users WHERE LOWER(email)=LOWER($1)`, [email]);
     if (existing.rowCount > 0) {
       return res.status(400).json({ ok: false, error: "El email ya esta registrado" });
     }
@@ -80,7 +92,6 @@ exports.register = async (req, res) => {
       ? payment_methods.join(",")
       : payment_method || null;
 
-    // Profesionales inician con is_active=false — esperan aprobación del admin
     const isActive = isProfessional ? false : true;
 
     const result = await pool.query(
@@ -95,7 +106,7 @@ exports.register = async (req, res) => {
        RETURNING id, name, email, role, phone, gender,
                  address, city, neighborhood, profile_photo, is_active`,
       [
-        name, email, hash, role, phone || null, gender || null,
+        name, email.toLowerCase().trim(), hash, role, phone || null, gender || null,
         address || null, city || null, neighborhood || null,
         resolvedPayment, account_number || null,
         document_type || null, document_number || null,
@@ -109,10 +120,8 @@ exports.register = async (req, res) => {
 
     const newUser = result.rows[0];
 
-    // Notificar al admin si es profesional
     if (isProfessional) {
       notifyAdminNewProfessional(newUser).catch(() => {});
-      // Enviar email de bienvenida con instrucciones de espera
       sendEmail("sendWelcomeProfessionalEmail", { name: newUser.name, email: newUser.email, role: newUser.role });
     }
 
@@ -137,13 +146,14 @@ exports.login = async (req, res) => {
       return res.status(400).json({ error: "Email y contrasena son requeridos" });
     }
 
+    // FIX: buscar email en minúsculas — resuelve "credenciales inválidas" por capitalización
     const result = await pool.query(
       `SELECT id, email, password, role, gender, name, profile_photo,
               rating, phone, address, city, neighborhood,
               is_active, registration_status, registration_rejection_reason,
               last_login_at
-       FROM users WHERE email = $1`,
-      [email]
+       FROM users WHERE LOWER(email) = LOWER($1)`,
+      [email.trim()]
     );
 
     if (result.rows.length === 0) {
@@ -156,7 +166,6 @@ exports.login = async (req, res) => {
       return res.status(401).json({ error: "Credenciales invalidas" });
     }
 
-    // Bloquear login a profesionales con registro pendiente o rechazado
     if (PROFESSIONAL_ROLES.includes(user.role)) {
       if (user.registration_status === "pending") {
         return res.status(403).json({
@@ -178,14 +187,12 @@ exports.login = async (req, res) => {
       { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
     );
 
-    // Mensaje al profesional según estado de su cuenta (solo primer login)
     let approval_message = null;
     if (PROFESSIONAL_ROLES.includes(user.role)) {
       const isFirstLogin = !user.last_login_at;
       if (isFirstLogin && user.registration_status === "approved") {
         approval_message = "✅ ¡Tu cuenta fue aprobada! Ya puedes recibir y aceptar servicios en StyleApp.";
       }
-      // Actualizar last_login_at solo si es primer login
       if (isFirstLogin) {
         await pool.query(
           `UPDATE users SET last_login_at = NOW() WHERE id = $1`,
@@ -219,6 +226,125 @@ exports.login = async (req, res) => {
   }
 };
 
+// ── Recuperar contraseña — envía correo con enlace ───────────────────────
+exports.forgotPassword = async (req, res) => {
+  const { email } = req.body;
+  if (!email) return res.status(400).json({ message: "Email requerido" });
+
+  try {
+    const result = await pool.query(
+      "SELECT id, name FROM users WHERE LOWER(email) = LOWER($1)",
+      [email.trim()]
+    );
+
+    // Siempre responde igual (no revelar si el correo existe)
+    if (result.rows.length === 0) {
+      return res.json({ message: "Si el correo está registrado, recibirás un enlace." });
+    }
+
+    const user    = result.rows[0];
+    const token   = crypto.randomBytes(32).toString("hex");
+    const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hora
+
+    await pool.query(
+      `UPDATE users SET reset_token = $1, reset_token_expires = $2 WHERE id = $3`,
+      [token, expires, user.id]
+    );
+
+    const resetLink = `${process.env.APP_URL || "https://styleapp.up.railway.app"}/reset-password?token=${token}`;
+
+    await transporter.sendMail({
+      from: `"StyleApp" <${process.env.MAIL_USER}>`,
+      to:   email.trim(),
+      subject: "Recupera tu contraseña — StyleApp",
+      html: `
+        <div style="font-family:sans-serif;max-width:480px;margin:auto;padding:32px;background:#000;color:#fff;border-radius:12px">
+          <h2 style="color:#D4AF37">StyleApp ✂️</h2>
+          <p>Hola ${user.name || ""},</p>
+          <p>Recibimos una solicitud para restablecer tu contraseña.</p>
+          <a href="${resetLink}"
+             style="display:inline-block;background:#D4AF37;color:#000;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;margin:16px 0">
+            Restablecer contraseña
+          </a>
+          <p style="color:#aaa;font-size:13px">Este enlace expira en 1 hora.<br>Si no solicitaste esto, ignora este correo.</p>
+        </div>
+      `,
+    });
+
+    res.json({ message: "Si el correo está registrado, recibirás un enlace." });
+  } catch (err) {
+    console.error("forgotPassword error:", err);
+    res.status(500).json({ message: "Error interno al enviar correo" });
+  }
+};
+
+// ── Restablecer contraseña con token del correo ──────────────────────────
+exports.resetPassword = async (req, res) => {
+  const { token, newPassword } = req.body;
+  if (!token || !newPassword) {
+    return res.status(400).json({ message: "Token y nueva contraseña requeridos" });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ message: "La contraseña debe tener al menos 6 caracteres" });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT id FROM users WHERE reset_token = $1 AND reset_token_expires > NOW()`,
+      [token]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(400).json({ message: "Token inválido o expirado" });
+    }
+
+    const hashed = await bcrypt.hash(newPassword, 10);
+
+    await pool.query(
+      `UPDATE users SET password = $1, reset_token = NULL, reset_token_expires = NULL WHERE id = $2`,
+      [hashed, result.rows[0].id]
+    );
+
+    res.json({ message: "Contraseña actualizada correctamente" });
+  } catch (err) {
+    console.error("resetPassword error:", err);
+    res.status(500).json({ message: "Error interno" });
+  }
+};
+
+// ── Cambiar contraseña (usuario autenticado) ─────────────────────────────
+exports.changePassword = async (req, res) => {
+  const userId = req.user?.id;
+  const { currentPassword, newPassword } = req.body;
+
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ message: "Campos requeridos" });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ message: "La nueva contraseña debe tener al menos 6 caracteres" });
+  }
+
+  try {
+    const result = await pool.query("SELECT password FROM users WHERE id = $1", [userId]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ message: "Usuario no encontrado" });
+    }
+
+    const valid = await bcrypt.compare(currentPassword, result.rows[0].password);
+    if (!valid) {
+      return res.status(401).json({ message: "Contraseña actual incorrecta" });
+    }
+
+    const hashed = await bcrypt.hash(newPassword, 10);
+    await pool.query("UPDATE users SET password = $1 WHERE id = $2", [hashed, userId]);
+
+    res.json({ message: "Contraseña cambiada correctamente" });
+  } catch (err) {
+    console.error("changePassword error:", err);
+    res.status(500).json({ message: "Error interno" });
+  }
+};
+
 // ── Aprobar o rechazar registro de profesional (solo admin) ───────────────
 exports.reviewProfessional = async (req, res) => {
   try {
@@ -227,7 +353,7 @@ exports.reviewProfessional = async (req, res) => {
     }
 
     const { professional_id }  = req.params;
-    const { action, reason }   = req.body; // action: "approve" | "reject"
+    const { action, reason }   = req.body;
 
     if (!["approve", "reject"].includes(action)) {
       return res.status(400).json({ ok: false, error: "Accion invalida: approve o reject" });
@@ -255,7 +381,6 @@ exports.reviewProfessional = async (req, res) => {
         [professional_id]
       );
 
-      // Notificación push
       if (prof.push_token) {
         await fetch("https://exp.host/--/api/v2/push/send", {
           method: "POST",
@@ -271,9 +396,7 @@ exports.reviewProfessional = async (req, res) => {
         });
       }
 
-      // Email de aprobación
       sendEmail("sendApprovalEmail", { name: prof.name, email: prof.email, role: prof.role });
-
       return res.json({ ok: true, message: `Cuenta de ${prof.name} aprobada exitosamente.` });
 
     } else {
@@ -285,7 +408,6 @@ exports.reviewProfessional = async (req, res) => {
         [reason, professional_id]
       );
 
-      // Notificación push
       if (prof.push_token) {
         await fetch("https://exp.host/--/api/v2/push/send", {
           method: "POST",
@@ -301,9 +423,7 @@ exports.reviewProfessional = async (req, res) => {
         });
       }
 
-      // Email de rechazo con motivo
       sendEmail("sendRejectionEmail", { name: prof.name, email: prof.email, role: prof.role, reason });
-
       return res.json({ ok: true, message: `Registro de ${prof.name} rechazado.` });
     }
   } catch (err) {

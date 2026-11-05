@@ -51,7 +51,6 @@ function distanceKm(lat1, lng1, lat2, lng2) {
 
 // ── Tiempo estimado de viaje (aproximado sin API externa) ─────────────────
 function estimatedMinutes(distanceKm) {
-  // Velocidad promedio en ciudad: 25 km/h
   const minutes = Math.round((distanceKm / 25) * 60);
   if (minutes < 2)  return "menos de 2 min";
   if (minutes < 60) return `${minutes} min`;
@@ -59,6 +58,7 @@ function estimatedMinutes(distanceKm) {
 }
 
 // ── Notificar profesionales cercanos al crear servicio ────────────────────
+// CAMBIO: radio ampliado de 15 km a 30 km
 exports.notifyNearbyProfessionals = async (serviceRequest) => {
   try {
     const { id, service_type, address, price, latitude, longitude, professional_type } = serviceRequest;
@@ -68,7 +68,6 @@ exports.notifyNearbyProfessionals = async (serviceRequest) => {
       return;
     }
 
-    // Mapear professional_type a role
     const roleMap = {
       profesional:   "barber",
       estilista:     "estilista",
@@ -76,8 +75,6 @@ exports.notifyNearbyProfessionals = async (serviceRequest) => {
     };
     const role = roleMap[professional_type] || "barber";
 
-    // Buscar profesionales activos con push_token
-    // La ubicación es opcional — si no tienen, igual notificamos sin distancia
     const result = await pool.query(
       `SELECT id, name, push_token, last_latitude, last_longitude
        FROM users
@@ -93,11 +90,9 @@ exports.notifyNearbyProfessionals = async (serviceRequest) => {
       return;
     }
 
-    // Separar profesionales con y sin ubicación
     const withLocation    = result.rows.filter(p => p.last_latitude && p.last_longitude);
     const withoutLocation = result.rows.filter(p => !p.last_latitude || !p.last_longitude);
 
-    // Calcular distancia para los que tienen ubicación
     const withDistance = withLocation
       .map((prof) => ({
         ...prof,
@@ -106,11 +101,10 @@ exports.notifyNearbyProfessionals = async (serviceRequest) => {
           Number(latitude), Number(longitude)
         ),
       }))
-      .filter((p) => p.distance <= 15)
+      .filter((p) => p.distance <= 30)   // ← AMPLIADO: era 15, ahora 30 km
       .sort((a, b) => a.distance - b.distance)
       .slice(0, 5);
 
-    // Los sin ubicación reciben notificación sin distancia (máx 5 adicionales)
     const withoutDistanceSlice = withoutLocation.slice(0, Math.max(0, 5 - withDistance.length));
 
     const toNotify = [...withDistance, ...withoutDistanceSlice];
@@ -120,7 +114,6 @@ exports.notifyNearbyProfessionals = async (serviceRequest) => {
       return;
     }
 
-    // Enviar notificación a cada profesional
     for (const prof of toNotify) {
       const hasLocation = prof.distance !== undefined;
       const eta  = hasLocation ? estimatedMinutes(prof.distance) : "distancia desconocida";
@@ -173,7 +166,7 @@ exports.savePushToken = async (req, res) => {
   }
 };
 
-// ── Actualizar ubicación del profesional (para cálculo de distancia) ──────
+// ── Actualizar ubicación del profesional ──────────────────────────────────
 exports.updateLocation = async (req, res) => {
   try {
     if (!req.user) return res.status(401).json({ ok: false });
