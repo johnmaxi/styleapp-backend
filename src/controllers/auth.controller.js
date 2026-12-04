@@ -269,7 +269,7 @@ exports.forgotPassword = async (req, res) => {
       [token, expires, user.id]
     );
 
-    const resetLink = `${process.env.APP_URL || "https://styleapp.up.railway.app"}/reset-password?token=${token}`;
+    const resetLink = `styleapp://reset-password?token=${token}`;
 
     // Usar Resend en lugar de nodemailer (Railway bloquea SMTP)
     await sendResendEmail({
