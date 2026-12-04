@@ -3,7 +3,6 @@ const pool   = require("../db/db");
 const bcrypt = require("bcryptjs");
 const jwt    = require("jsonwebtoken");
 const crypto = require("crypto");
-const nodemailer = require("nodemailer");
 
 // Email service — carga con fallback para evitar crash si no existe
 let emailService = null;
@@ -21,14 +20,33 @@ function sendEmail(method, args) {
   } catch {}
 }
 
-// ── Transportador de email para recuperar contraseña ─────────────────────
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.MAIL_USER,
-    pass: process.env.MAIL_PASS,
-  },
-});
+// ── Envío de email con Resend (HTTPS, no SMTP — funciona en Railway) ──────
+async function sendResendEmail({ to, subject, html }) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    console.warn("RESEND_API_KEY no configurado — email no enviado");
+    return;
+  }
+  const fromEmail = process.env.MAIL_FROM || "noreply@styleapp.com.co";
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      from: `StyleApp <${fromEmail}>`,
+      to: [to],
+      subject,
+      html,
+    }),
+  });
+  if (!response.ok) {
+    const err = await response.text();
+    throw new Error(`Resend error ${response.status}: ${err}`);
+  }
+  return response.json();
+}
 
 const VALID_ROLES        = ["client", "barber", "estilista", "quiropodologo", "admin"];
 const PROFESSIONAL_ROLES = ["barber", "estilista", "quiropodologo"];
@@ -226,7 +244,7 @@ exports.login = async (req, res) => {
   }
 };
 
-// ── Recuperar contraseña — envía correo con enlace ───────────────────────
+// ── Recuperar contraseña — envía correo con Resend ───────────────────────
 exports.forgotPassword = async (req, res) => {
   const { email } = req.body;
   if (!email) return res.status(400).json({ message: "Email requerido" });
@@ -253,9 +271,9 @@ exports.forgotPassword = async (req, res) => {
 
     const resetLink = `${process.env.APP_URL || "https://styleapp.up.railway.app"}/reset-password?token=${token}`;
 
-    await transporter.sendMail({
-      from: `"StyleApp" <${process.env.MAIL_USER}>`,
-      to:   email.trim(),
+    // Usar Resend en lugar de nodemailer (Railway bloquea SMTP)
+    await sendResendEmail({
+      to: email.trim(),
       subject: "Recupera tu contraseña — StyleApp",
       html: `
         <div style="font-family:sans-serif;max-width:480px;margin:auto;padding:32px;background:#000;color:#fff;border-radius:12px">
