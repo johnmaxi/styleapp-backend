@@ -269,7 +269,8 @@ exports.forgotPassword = async (req, res) => {
       [token, expires, user.id]
     );
 
-    const resetLink = `styleapp://reset-password?token=${token}`;
+    const backendUrl = process.env.BACKEND_URL || "https://styleapp-backend-production.up.railway.app";
+    const resetLink  = `${backendUrl}/api/auth/reset-password?token=${token}`;
 
     // Usar Resend en lugar de nodemailer (Railway bloquea SMTP)
     await sendResendEmail({
@@ -294,6 +295,18 @@ exports.forgotPassword = async (req, res) => {
     console.error("forgotPassword error:", err);
     res.status(500).json({ message: "Error interno al enviar correo" });
   }
+};
+
+// ── Redirigir el enlace del correo (HTTPS) al deep link de la app ─────────
+exports.redirectResetPassword = (req, res) => {
+  const token = typeof req.query.token === "string" ? req.query.token : "";
+
+  // Solo aceptar tokens con el formato generado en forgotPassword (64 hex)
+  if (!/^[a-f0-9]{64}$/i.test(token)) {
+    return res.status(400).send("Enlace inválido o incompleto.");
+  }
+
+  res.redirect(302, `styleapp://reset-password?token=${token}`);
 };
 
 // ── Restablecer contraseña con token del correo ──────────────────────────

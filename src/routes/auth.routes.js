@@ -10,6 +10,7 @@ router.get("/me",               auth, authController.me);
 
 // Recuperar contraseña (sin autenticación)
 router.post("/forgot-password", authController.forgotPassword);
+router.get("/reset-password",   authController.redirectResetPassword);
 router.post("/reset-password",  authController.resetPassword);
 
 // Cambiar contraseña (requiere estar logueado)
