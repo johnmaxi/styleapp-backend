@@ -47,7 +47,7 @@ const migrate = async () => {
     await client.query(`ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;`);
     await client.query(`
       ALTER TABLE public.users ADD CONSTRAINT users_role_check
-      CHECK (role = ANY (ARRAY['client','barber','estilista','quiropodologo','admin']));
+      CHECK (role = ANY (ARRAY['client','barber','estilista','admin']));
     `);
 
     // Agregar columnas nuevas si no existen
