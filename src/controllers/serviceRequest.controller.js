@@ -1,11 +1,10 @@
 // src/controllers/serviceRequest.controller.js
 const pool = require("../db/db");
 
-const PROFESSIONAL_ROLES = ["barber", "estilista", "quiropodologo"];
+const PROFESSIONAL_ROLES = ["barber", "estilista"];
 const roleToProType = {
   barber:        "profesional",
   estilista:     "estilista",
-  quiropodologo: "quiropodologo",
 };
 
 exports.create = async (req, res) => {

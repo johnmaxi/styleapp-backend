@@ -71,7 +71,6 @@ exports.notifyNearbyProfessionals = async (serviceRequest) => {
     const roleMap = {
       profesional:   "barber",
       estilista:     "estilista",
-      quiropodologo: "quiropodologo",
     };
     const role = roleMap[professional_type] || "barber";
 

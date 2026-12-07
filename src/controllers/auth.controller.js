@@ -48,8 +48,8 @@ async function sendResendEmail({ to, subject, html }) {
   return response.json();
 }
 
-const VALID_ROLES        = ["client", "barber", "estilista", "quiropodologo", "admin"];
-const PROFESSIONAL_ROLES = ["barber", "estilista", "quiropodologo"];
+const VALID_ROLES        = ["client", "barber", "estilista", "admin"];
+const PROFESSIONAL_ROLES = ["barber", "estilista"];
 
 // ── Notificar al admin cuando se registra un profesional ──────────────────
 async function notifyAdminNewProfessional(professional) {
@@ -475,7 +475,7 @@ exports.getPendingProfessionals = async (req, res) => {
               id_front, id_back, diploma, antecedentes_doc, profile_photo,
               created_at, registration_status
        FROM users
-       WHERE role IN ('barber','estilista','quiropodologo')
+       WHERE role IN ('barber','estilista')
          AND registration_status = 'pending'
        ORDER BY created_at ASC`
     );

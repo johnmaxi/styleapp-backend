@@ -26,7 +26,7 @@ function getTransporter() {
 const FROM = () => `StyleApp <${process.env.GMAIL_USER || "noreply@styleapp.co"}>`;
 
 exports.sendWelcomeProfessionalEmail = async ({ name, email, role }) => {
-  const roleLabels = { barber: "Barbero(a)", estilista: "Estilista", quiropodologo: "Quiropodólogo(a)" };
+  const roleLabels = { barber: "Barbero(a)", estilista: "Estilista" };
   try {
     await getTransporter().sendMail({
       from: FROM(), to: email,
@@ -51,7 +51,7 @@ exports.sendWelcomeProfessionalEmail = async ({ name, email, role }) => {
 };
 
 exports.sendApprovalEmail = async ({ name, email, role }) => {
-  const roleLabels = { barber: "Barbero(a)", estilista: "Estilista", quiropodologo: "Quiropodólogo(a)" };
+  const roleLabels = { barber: "Barbero(a)", estilista: "Estilista" };
   try {
     await getTransporter().sendMail({
       from: FROM(), to: email,
@@ -80,7 +80,7 @@ exports.sendApprovalEmail = async ({ name, email, role }) => {
 };
 
 exports.sendRejectionEmail = async ({ name, email, role, reason }) => {
-  const roleLabels = { barber: "Barbero(a)", estilista: "Estilista", quiropodologo: "Quiropodólogo(a)" };
+  const roleLabels = { barber: "Barbero(a)", estilista: "Estilista" };
   try {
     await getTransporter().sendMail({
       from: FROM(), to: email,

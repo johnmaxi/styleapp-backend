@@ -88,7 +88,7 @@ exports.getPendingProfessionals = async (req, res) => {
               created_at, registration_status
        FROM users
        WHERE registration_status = 'pending'
-         AND role IN ('barber','estilista','quiropodologo')
+         AND role IN ('barber','estilista')
        ORDER BY created_at ASC`
     );
     return res.json({ ok: true, data: result.rows });
