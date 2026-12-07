@@ -503,3 +503,25 @@ exports.me = async (req, res) => {
     return res.status(500).json({ error: "Error interno" });
   }
 };
+
+// ── Estadísticas del profesional ──────────────────────────────────────────
+exports.professionalStats = async (req, res) => {
+  try {
+    if (!req.user) return res.status(401).json({ ok: false, error: "No autorizado" });
+    const result = await pool.query(
+      `SELECT
+        COUNT(*) as total,
+        COUNT(*) FILTER (WHERE status='completed') as completed,
+        COUNT(*) FILTER (WHERE status='open') as open,
+        COUNT(*) FILTER (WHERE status IN ('accepted','on_route','arrived')) as in_progress,
+        COALESCE(SUM(price) FILTER (WHERE status='completed'), 0) as total_earned
+       FROM service_request
+       WHERE assigned_barber_id = $1`,
+      [req.user.id]
+    );
+    return res.json({ ok: true, data: result.rows[0] });
+  } catch (err) {
+    console.error("professionalStats error:", err);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+};
