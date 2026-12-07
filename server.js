@@ -14,6 +14,7 @@ const adminRoutes          = require("./src/routes/admin.routes");
 const scheduleRoutes       = require("./src/routes/schedule.routes");
 const storeRoutes          = require("./src/routes/store.routes");
 const rechargeRoutes       = require("./src/routes/recharge.routes");
+const mapsRoutes           = require("./src/routes/maps.routes");
 
 const app = express();
 app.use(cors());
@@ -33,6 +34,7 @@ app.use("/api/notifications",    notifRoutes);
 app.use("/api/admin",            adminRoutes);
 app.use("/api/schedule",         scheduleRoutes);
 app.use("/api/store",            storeRoutes);
+app.use("/api/maps",             mapsRoutes);
 
 // ── Compatibilidad sin prefijo /api ──────────────────────────────────────
 app.use("/auth",             authRoutes);
@@ -48,6 +50,7 @@ app.use("/notifications",    notifRoutes);
 app.use("/admin",            adminRoutes);
 app.use("/schedule",         scheduleRoutes);
 app.use("/store",            storeRoutes);
+app.use("/maps",             mapsRoutes);
 
 
 app.get("/", (req, res) => {
