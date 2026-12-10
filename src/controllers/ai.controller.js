@@ -286,7 +286,7 @@ exports.analyzHaircut = async (req, res) => {
     }
 
     if (!rawText) {
-      if (process.env.ANTHROPIC_API_KEY && anthropicDisabledReason) {
+      if (process.env.ANTHROPIC_API_KEY && !providers.some((p) => p.name === "anthropic")) {
         failures.push(`anthropic: omitido, ${anthropicDisabledReason} en una peticion anterior (reinicia el servidor tras corregir la clave)`);
       }
       console.error("Todos los proveedores de IA fallaron:\n - " + failures.join("\n - "));
