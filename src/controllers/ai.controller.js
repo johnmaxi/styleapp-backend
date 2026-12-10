@@ -43,19 +43,20 @@ function extractJSON(text) {
   return JSON.parse(text);
 }
 
-// ── OpenRouter — usa router automatico de modelos gratis con vision ────────
+// ── OpenRouter — segundo proveedor ─────────────────────────────────────────
+// Modelos de pago con entrada de imagen (verificado en openrouter.ai/api/v1/models, dic 2026).
+// Las variantes :free de estos modelos ya no existen en OpenRouter.
+const DEFAULT_OPENROUTER_MODELS = "google/gemma-3-27b-it,mistralai/mistral-small-3.1-24b-instruct";
+
 async function callOpenRouter(image_base64, media_type, catalogText) {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY no configurada");
 
-  // Modelos gratuitos con vision disponibles en marzo 2026
-  // openrouter/free selecciona automaticamente el mejor disponible
-  const models = [
-    "openrouter/free",                              // router automatico (elige el mejor gratis con vision)
-    "google/gemma-3-12b-it:free",                   // Gemma 3 con vision, gratuito
-    "google/gemma-3-27b-it:free",                   // Gemma 3 27B con vision
-    "mistralai/mistral-small-3.1-24b-instruct:free",// Mistral con vision
-  ];
+  const models = [...new Set(
+    (process.env.OPENROUTER_MODELS ?? DEFAULT_OPENROUTER_MODELS)
+      .split(",").map((m) => m.trim()).filter(Boolean)
+  )];
+  if (models.length === 0) throw new Error("OPENROUTER_MODELS esta vacia");
 
   const failures = [];
   for (const model of models) {
@@ -102,13 +103,13 @@ async function callOpenRouter(image_base64, media_type, catalogText) {
   throw new MultiFailureError("OpenRouter", failures);
 }
 
-// ── Gemini fallback ────────────────────────────────────────────────────────
+// ── Gemini — proveedor principal ───────────────────────────────────────────
 // Modelos configurables para no tocar codigo cuando Google retire uno.
 // Respaldo por defecto (docs Gemini, dic 2026): estables, sin fecha de retiro y con entrada de imagen.
 // gemini-2.5-flash ya esta deprecado (Google lo redirige a gemini-3.5-flash-lite).
-const DEFAULT_GEMINI_MODEL           = "gemini-3.8-flash";
-const DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.6-flash,gemini-3.5-flash-lite";
-const GEMINI_RETRY_DELAYS_MS         = [1000, 2000, 4000]; // hasta 3 reintentos en 503/429
+const DEFAULT_GEMINI_MODEL           = "gemini-3.6-flash";
+const DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.8-flash,gemini-3.5-flash-lite";
+const GEMINI_RETRY_DELAYS_MS         = [1000]; // un solo reintento en 503/429, luego siguiente modelo
 const GEMINI_RETRYABLE_STATUS        = new Set([429, 503]);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -218,20 +219,32 @@ async function callGemini(image_base64, media_type, catalogText) {
   throw new MultiFailureError("Gemini", failures);
 }
 
-// ── Anthropic fallback ─────────────────────────────────────────────────────
+// ── Anthropic — ultimo recurso ─────────────────────────────────────────────
+// Si la clave da 401 se deshabilita hasta reiniciar el servidor (no tiene sentido repetirla).
+let anthropicDisabledReason = null;
+
 async function callAnthropic(image_base64, media_type, catalogText) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY no configurada");
   const Anthropic = require("@anthropic-ai/sdk");
   const client = new Anthropic.Anthropic({ apiKey });
-  const response = await client.messages.create({
-    model: "claude-opus-4-5",
-    max_tokens: 1200,
-    messages: [{ role: "user", content: [
-      { type: "image", source: { type: "base64", media_type, data: image_base64 } },
-      { type: "text", text: buildPrompt(catalogText) },
-    ]}],
-  });
+  let response;
+  try {
+    response = await client.messages.create({
+      model: "claude-opus-4-5",
+      max_tokens: 1200,
+      messages: [{ role: "user", content: [
+        { type: "image", source: { type: "base64", media_type, data: image_base64 } },
+        { type: "text", text: buildPrompt(catalogText) },
+      ]}],
+    });
+  } catch (err) {
+    if (err.status === 401) {
+      anthropicDisabledReason = "clave invalida (401)";
+      console.error("Anthropic: ANTHROPIC_API_KEY invalida (401). Se deshabilita hasta reiniciar el servidor.");
+    }
+    throw err;
+  }
   return response.content[0]?.text || "";
 }
 
@@ -249,9 +262,11 @@ exports.analyzHaircut = async (req, res) => {
     const catalogText = HAIRCUT_CATALOG.map((c, i) => `${i + 1}. ${c.name}: ${c.desc}`).join("\n");
 
     const providers = [];
-    if (process.env.OPENROUTER_API_KEY) providers.push({ name: "openrouter", fn: callOpenRouter });
+    // Orden: Gemini -> OpenRouter -> Anthropic
     if (process.env.GEMINI_API_KEY)     providers.push({ name: "gemini",     fn: callGemini     });
-    if (process.env.ANTHROPIC_API_KEY)  providers.push({ name: "anthropic",  fn: callAnthropic  });
+    if (process.env.OPENROUTER_API_KEY) providers.push({ name: "openrouter", fn: callOpenRouter });
+    if (process.env.ANTHROPIC_API_KEY && !anthropicDisabledReason)
+      providers.push({ name: "anthropic", fn: callAnthropic });
 
     if (providers.length === 0)
       return res.status(500).json({ ok: false, error: "No hay proveedor de IA configurado" });
@@ -271,6 +286,9 @@ exports.analyzHaircut = async (req, res) => {
     }
 
     if (!rawText) {
+      if (process.env.ANTHROPIC_API_KEY && anthropicDisabledReason) {
+        failures.push(`anthropic: omitido, ${anthropicDisabledReason} en una peticion anterior (reinicia el servidor tras corregir la clave)`);
+      }
       console.error("Todos los proveedores de IA fallaron:\n - " + failures.join("\n - "));
       return res.status(503).json({
         ok: false,
