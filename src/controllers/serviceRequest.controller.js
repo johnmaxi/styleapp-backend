@@ -252,29 +252,50 @@ exports.getById = async (req, res) => {
 
 exports.updateStatus = async (req, res) => {
   try {
-    const { id } = req.params;
-    const { status } = req.body;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ ok: false, error: "ID invalido" });
+    }
+    const { status } = req.body || {};
     const VALID = ["open","scheduled","accepted","on_route","arrived","completed","cancelled"];
     if (!VALID.includes(status)) {
       return res.status(400).json({ ok: false, error: "Estado invalido" });
     }
+
+    const isAdmin = req.user.role === "admin";
     const existing = await pool.query(
       `SELECT * FROM service_request WHERE id=$1`, [id]
     );
     if (existing.rowCount === 0) {
-      return res.status(404).json({ ok: false, error: "Solicitud no encontrada" });
+      // Igual que getById: solo el admin recibe 404, el resto 403
+      if (isAdmin) {
+        return res.status(404).json({ ok: false, error: "Solicitud no encontrada" });
+      }
+      return res.status(403).json({ ok: false, error: "No tienes permiso para modificar esta solicitud" });
     }
     const sr     = existing.rows[0];
     const userId = Number(req.user.id);
 
-    if (status === "cancelled" && Number(sr.client_id) !== userId) {
-      return res.status(403).json({ ok: false, error: "Solo el cliente puede cancelar" });
-    }
-    if (["on_route","arrived","completed"].includes(status) &&
-        Number(sr.assigned_barber_id) !== userId) {
-      return res.status(403).json({
-        ok: false, error: "Solo el profesional asignado puede actualizar el estado",
-      });
+    // El admin puede poner cualquier estado
+    if (!isAdmin) {
+      // accepted solo se alcanza aceptando una oferta (/bids/accept)
+      if (status === "accepted") {
+        return res.status(403).json({
+          ok: false, error: "Para aceptar usa la aceptacion de ofertas",
+        });
+      }
+      if (["open","scheduled"].includes(status) && Number(sr.client_id) !== userId) {
+        return res.status(403).json({ ok: false, error: "Solo el cliente puede publicar la solicitud" });
+      }
+      if (status === "cancelled" && Number(sr.client_id) !== userId) {
+        return res.status(403).json({ ok: false, error: "Solo el cliente puede cancelar" });
+      }
+      if (["on_route","arrived","completed"].includes(status) &&
+          Number(sr.assigned_barber_id) !== userId) {
+        return res.status(403).json({
+          ok: false, error: "Solo el profesional asignado puede actualizar el estado",
+        });
+      }
     }
 
     await pool.query(
