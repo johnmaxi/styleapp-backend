@@ -107,25 +107,41 @@ async function callGemini(image_base64, media_type, catalogText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY no configurada");
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-001:generateContent?key=${apiKey}`;
+  // Configurable para no tener que tocar codigo cuando Google retire un modelo
+  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+  // Gemini 3.x: los tokens de "thinking" cuentan contra maxOutputTokens.
+  // "low" reduce latencia/costo; 3.8 Flash acepta low | medium | high (minimal da error).
+  const thinkingLevel = process.env.GEMINI_THINKING_LEVEL || "low";
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify({
       contents: [{ parts: [
-        { inline_data: { mime_type: media_type, data: image_base64 } },
+        { inlineData: { mimeType: media_type, data: image_base64 } },
         { text: buildPrompt(catalogText) },
       ]}],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 1200 },
+      // temperature se elimino: Gemini 3.6+ ya no lo soporta
+      generationConfig: {
+        maxOutputTokens: 8192,
+        thinkingConfig: { thinkingLevel },
+      },
     }),
+    signal: AbortSignal.timeout(45000),
   });
   if (!response.ok) {
     const err = await response.text();
-    throw new Error(`Gemini error ${response.status}: ${err}`);
+    throw new Error(`Gemini (${model}) error ${response.status}: ${err}`);
   }
   const data = await response.json();
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("Gemini sin texto");
+  const candidate = data.candidates?.[0];
+  // Ignorar partes de "thought" y unir solo el texto de la respuesta
+  const text = (candidate?.content?.parts || [])
+    .filter((p) => typeof p.text === "string" && !p.thought)
+    .map((p) => p.text)
+    .join("");
+  if (!text) throw new Error(`Gemini (${model}) sin texto (finishReason: ${candidate?.finishReason || "?"})`);
   return text;
 }
 
