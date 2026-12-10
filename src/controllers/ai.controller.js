@@ -57,7 +57,7 @@ async function callOpenRouter(image_base64, media_type, catalogText) {
     "mistralai/mistral-small-3.1-24b-instruct:free",// Mistral con vision
   ];
 
-  let lastError;
+  const failures = [];
   for (const model of models) {
     try {
       console.log(`AI: intentando OpenRouter modelo ${model}`);
@@ -96,22 +96,47 @@ async function callOpenRouter(image_base64, media_type, catalogText) {
       return text;
     } catch (err) {
       console.warn(`OpenRouter ${model} fallo:`, err.message);
-      lastError = err;
+      failures.push(shorten(err.message.replace(/^OpenRouter /, "")));
     }
   }
-  throw lastError || new Error("Todos los modelos OpenRouter fallaron");
+  throw new MultiFailureError("OpenRouter", failures);
 }
 
 // ── Gemini fallback ────────────────────────────────────────────────────────
-async function callGemini(image_base64, media_type, catalogText) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error("GEMINI_API_KEY no configurada");
+// Modelos configurables para no tocar codigo cuando Google retire uno.
+// Respaldo por defecto (docs Gemini, dic 2026): estables, sin fecha de retiro y con entrada de imagen.
+// gemini-2.5-flash ya esta deprecado (Google lo redirige a gemini-3.5-flash-lite).
+const DEFAULT_GEMINI_MODEL           = "gemini-3.8-flash";
+const DEFAULT_GEMINI_FALLBACK_MODELS = "gemini-3.6-flash,gemini-3.5-flash-lite";
+const GEMINI_RETRY_DELAYS_MS         = [1000, 2000, 4000]; // hasta 3 reintentos en 503/429
+const GEMINI_RETRYABLE_STATUS        = new Set([429, 503]);
 
-  // Configurable para no tener que tocar codigo cuando Google retire un modelo
-  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const shorten = (s, n = 200) => (s.length > n ? s.slice(0, n) + "..." : s);
+
+// Error que reune varios fallos para poder mostrarlos todos al final
+class MultiFailureError extends Error {
+  constructor(label, failures) {
+    super(`${label}: ${failures.join(" | ")}`);
+    this.failures = failures;
+  }
+}
+
+function geminiModels() {
+  const primary   = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const fallbacks = (process.env.GEMINI_FALLBACK_MODELS ?? DEFAULT_GEMINI_FALLBACK_MODELS)
+    .split(",").map((m) => m.trim()).filter(Boolean);
+  return [...new Set([primary, ...fallbacks])];
+}
+
+// Una llamada a un modelo concreto. Devuelve { text } o { status, error }.
+async function geminiRequest(apiKey, model, image_base64, media_type, catalogText, withThinking) {
   // Gemini 3.x: los tokens de "thinking" cuentan contra maxOutputTokens.
   // "low" reduce latencia/costo; 3.8 Flash acepta low | medium | high (minimal da error).
-  const thinkingLevel = process.env.GEMINI_THINKING_LEVEL || "low";
+  const generationConfig = { maxOutputTokens: 8192 }; // temperature eliminado: Gemini 3.6+ no lo soporta
+  if (withThinking) {
+    generationConfig.thinkingConfig = { thinkingLevel: process.env.GEMINI_THINKING_LEVEL || "low" };
+  }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const response = await fetch(url, {
@@ -122,18 +147,15 @@ async function callGemini(image_base64, media_type, catalogText) {
         { inlineData: { mimeType: media_type, data: image_base64 } },
         { text: buildPrompt(catalogText) },
       ]}],
-      // temperature se elimino: Gemini 3.6+ ya no lo soporta
-      generationConfig: {
-        maxOutputTokens: 8192,
-        thinkingConfig: { thinkingLevel },
-      },
+      generationConfig,
     }),
     signal: AbortSignal.timeout(45000),
   });
+
   if (!response.ok) {
-    const err = await response.text();
-    throw new Error(`Gemini (${model}) error ${response.status}: ${err}`);
+    return { status: response.status, error: shorten(await response.text()) };
   }
+
   const data = await response.json();
   const candidate = data.candidates?.[0];
   // Ignorar partes de "thought" y unir solo el texto de la respuesta
@@ -141,8 +163,59 @@ async function callGemini(image_base64, media_type, catalogText) {
     .filter((p) => typeof p.text === "string" && !p.thought)
     .map((p) => p.text)
     .join("");
-  if (!text) throw new Error(`Gemini (${model}) sin texto (finishReason: ${candidate?.finishReason || "?"})`);
-  return text;
+  if (!text) return { status: 200, error: `sin texto (finishReason: ${candidate?.finishReason || "?"})` };
+  return { text };
+}
+
+async function callGemini(image_base64, media_type, catalogText) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error("GEMINI_API_KEY no configurada");
+
+  const failures = [];
+
+  for (const model of geminiModels()) {
+    let withThinking = true;
+
+    for (let attempt = 0; attempt <= GEMINI_RETRY_DELAYS_MS.length; attempt++) {
+      let result;
+      try {
+        result = await geminiRequest(apiKey, model, image_base64, media_type, catalogText, withThinking);
+      } catch (err) {
+        // Error de red o timeout: no se reintenta, se pasa al siguiente modelo
+        result = { status: "red", error: err.message };
+      }
+
+      if (result.text) {
+        if (model !== geminiModels()[0] || attempt > 0) {
+          console.log(`AI: Gemini OK con ${model} (intento ${attempt + 1})`);
+        }
+        return result.text;
+      }
+
+      // Un modelo de respaldo podria no aceptar thinkingLevel: repetir sin el (no cuenta como reintento)
+      if (result.status === 400 && withThinking && /thinking/i.test(result.error)) {
+        withThinking = false;
+        attempt--;
+        continue;
+      }
+
+      const retryable = GEMINI_RETRYABLE_STATUS.has(result.status);
+      const hasRetry  = attempt < GEMINI_RETRY_DELAYS_MS.length;
+      if (retryable && hasRetry) {
+        const wait = GEMINI_RETRY_DELAYS_MS[attempt];
+        console.warn(`Gemini ${model} respondio ${result.status}, reintento ${attempt + 1}/${GEMINI_RETRY_DELAYS_MS.length} en ${wait} ms`);
+        await sleep(wait);
+        continue;
+      }
+
+      const tries = attempt + 1;
+      failures.push(`${model} ${result.status}${tries > 1 ? ` tras ${tries} intentos` : ""}: ${result.error}`);
+      console.warn(`Gemini ${model} fallo:`, failures[failures.length - 1]);
+      break;
+    }
+  }
+
+  throw new MultiFailureError("Gemini", failures);
 }
 
 // ── Anthropic fallback ─────────────────────────────────────────────────────
@@ -183,7 +256,8 @@ exports.analyzHaircut = async (req, res) => {
     if (providers.length === 0)
       return res.status(500).json({ ok: false, error: "No hay proveedor de IA configurado" });
 
-    let rawText, providerUsed, lastError;
+    let rawText, providerUsed;
+    const failures = []; // resumen de TODOS los fallos, no solo el ultimo
 
     for (const p of providers) {
       try {
@@ -192,13 +266,17 @@ exports.analyzHaircut = async (req, res) => {
         break;
       } catch (err) {
         console.warn(`${p.name} fallo:`, err.message);
-        lastError = err;
+        failures.push(err instanceof MultiFailureError ? err.message : `${p.name}: ${shorten(err.message)}`);
       }
     }
 
     if (!rawText) {
-      console.error("Todos los proveedores fallaron:", lastError?.message);
-      return res.status(503).json({ ok: false, error: "Servicio de IA no disponible. Intenta mas tarde." });
+      console.error("Todos los proveedores de IA fallaron:\n - " + failures.join("\n - "));
+      return res.status(503).json({
+        ok: false,
+        error: "Servicio de IA no disponible. Intenta mas tarde.",
+        details: failures,
+      });
     }
 
     let analysis;
