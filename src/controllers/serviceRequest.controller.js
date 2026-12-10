@@ -199,9 +199,31 @@ exports.getAssignedForBarber = async (req, res) => {
   }
 };
 
+// Acceso a una solicitud: dueño, profesional asignado, admin, o profesional del
+// mismo tipo mientras la solicitud sigue abierta a ofertas (open / scheduled).
+function canViewRequest(user, sr) {
+  const userId = Number(user.id);
+  if (user.role === "admin") return true;
+  if (Number(sr.client_id) === userId) return true;
+  if (sr.assigned_barber_id != null && Number(sr.assigned_barber_id) === userId) return true;
+  if (
+    PROFESSIONAL_ROLES.includes(user.role) &&
+    roleToProType[user.role] === sr.professional_type &&
+    ["open", "scheduled"].includes(sr.status)
+  ) return true;
+  return false;
+}
+
 exports.getById = async (req, res) => {
   try {
-    const { id } = req.params;
+    const forbidden = () =>
+      res.status(403).json({ ok: false, error: "No tienes permiso para ver esta solicitud" });
+
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ ok: false, error: "ID invalido" });
+    }
+
     const result = await pool.query(
       `SELECT sr.*, u.name as barber_name, u.phone as barber_phone
        FROM service_request sr
@@ -210,9 +232,18 @@ exports.getById = async (req, res) => {
       [id]
     );
     if (result.rowCount === 0) {
-      return res.status(404).json({ ok: false, error: "Solicitud no encontrada" });
+      // Sin la fila no se puede saber quien tendria permiso; solo el admin (que
+      // puede ver cualquiera) recibe 404. El resto 403, para no revelar que ids existen.
+      if (req.user.role === "admin") {
+        return res.status(404).json({ ok: false, error: "Solicitud no encontrada" });
+      }
+      return forbidden();
     }
-    return res.json({ ok: true, data: result.rows[0] });
+
+    const sr = result.rows[0];
+    if (!canViewRequest(req.user, sr)) return forbidden();
+
+    return res.json({ ok: true, data: sr });
   } catch (err) {
     console.error("ERROR GET BY ID:", err);
     return res.status(500).json({ ok: false, error: "Error obteniendo solicitud" });
