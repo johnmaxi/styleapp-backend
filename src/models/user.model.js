@@ -10,6 +10,21 @@ async function findById(id) {
   return result.rows[0];
 }
 
+// ¿El profesional tiene un servicio activo asignado con este cliente?
+// Activo = no terminado: se excluyen completed, cancelled y expired.
+async function hasActiveServiceWithClient(professionalId, clientId) {
+  const result = await db.query(
+    `SELECT 1 FROM service_request
+     WHERE assigned_barber_id = $1
+       AND client_id = $2
+       AND status NOT IN ('completed', 'cancelled', 'expired')
+     LIMIT 1`,
+    [professionalId, clientId]
+  );
+  return result.rowCount > 0;
+}
+
 module.exports = {
-  findById
+  findById,
+  hasActiveServiceWithClient
 };
