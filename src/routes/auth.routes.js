@@ -8,6 +8,7 @@ router.post("/register",        authController.register);
 router.post("/login",           authController.login);
 router.get("/me",               auth, authController.me);
 router.get("/professional-stats", auth, authController.professionalStats);
+router.patch("/profile",          auth, authController.updateProfile);
 
 // Recuperar contraseña (sin autenticación)
 router.post("/forgot-password", authController.forgotPassword);

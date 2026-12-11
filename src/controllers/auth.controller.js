@@ -525,3 +525,121 @@ exports.professionalStats = async (req, res) => {
     return res.status(500).json({ ok: false, error: err.message });
   }
 };
+
+// ── Actualizar perfil propio ──────────────────────────────────────────────
+// Lista blanca de campos; cualquier otro (role, documento, balance, rating,
+// registration_status, etc.) se ignora.
+const PROFILE_FIELDS = `id, email, role, gender, name, profile_photo,
+              rating, phone, address, city, neighborhood,
+              is_active, registration_status`;
+const VALID_GENDERS   = ["male", "female"];
+const MAX_PHOTO_CHARS = 900 * 1024; // ~900 KB de texto
+const MAX_TEXT_FIELD  = 200;
+const EMAIL_RE        = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PHONE_RE        = /^\d{7,15}$/;
+const DATA_URI_RE     = /^data:image\/(png|jpe?g|webp|gif|heic|heif);base64,/i;
+const BASE64_RE       = /^[A-Za-z0-9+/]+={0,2}$/;
+
+exports.updateProfile = async (req, res) => {
+  try {
+    const body = req.body || {};
+    const bad  = (msg) => res.status(400).json({ ok: false, error: msg });
+    const has  = (k) => Object.prototype.hasOwnProperty.call(body, k);
+
+    const current = await pool.query(
+      `SELECT id, role, email, password FROM users WHERE id = $1`,
+      [req.user.id]
+    );
+    if (current.rowCount === 0) {
+      return res.status(404).json({ ok: false, error: "Usuario no encontrado" });
+    }
+    const me = current.rows[0]; // rol desde la base, no desde el token
+
+    const updates = {};
+
+    if (has("phone")) {
+      const phone = String(body.phone ?? "").trim();
+      if (!PHONE_RE.test(phone)) return bad("El telefono debe tener solo digitos (7 a 15)");
+      updates.phone = phone;
+    }
+
+    if (has("gender")) {
+      if (!VALID_GENDERS.includes(body.gender)) return bad("gender debe ser male o female");
+      updates.gender = body.gender;
+    }
+
+    for (const field of ["city", "neighborhood", "address"]) {
+      if (!has(field)) continue;
+      if (typeof body[field] !== "string") return bad(`${field} debe ser texto`);
+      const value = body[field].trim();
+      if (value.length > MAX_TEXT_FIELD) return bad(`${field} supera ${MAX_TEXT_FIELD} caracteres`);
+      updates[field] = value || null;
+    }
+
+    if (has("name")) {
+      // Los profesionales no pueden cambiar su nombre (validado por el admin)
+      if (me.role !== "client") {
+        return res.status(403).json({ ok: false, error: "Solo los clientes pueden cambiar el nombre" });
+      }
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (name.length < 2 || name.length > 100) return bad("El nombre debe tener entre 2 y 100 caracteres");
+      updates.name = name;
+    }
+
+    if (has("profile_photo")) {
+      const photo = body.profile_photo;
+      if (typeof photo !== "string" || !photo) return bad("profile_photo debe ser texto base64");
+      if (photo.length > MAX_PHOTO_CHARS) {
+        return res.status(413).json({ ok: false, error: "La foto supera el tamano maximo (~900 KB)" });
+      }
+      const raw = photo.replace(DATA_URI_RE, "");
+      if (raw === photo && photo.startsWith("data:")) return bad("Formato de imagen no soportado");
+      if (!BASE64_RE.test(raw)) return bad("profile_photo no es base64 valido");
+      updates.profile_photo = photo;
+    }
+
+    if (has("email")) {
+      const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      if (!EMAIL_RE.test(email) || email.length > 150) return bad("Correo con formato invalido");
+
+      if (email !== String(me.email).toLowerCase()) {
+        if (!body.current_password) return bad("Para cambiar el correo envia current_password");
+        const okPassword = await bcrypt.compare(String(body.current_password), me.password);
+        if (!okPassword) {
+          return res.status(403).json({ ok: false, error: "Contrasena actual incorrecta" });
+        }
+        const taken = await pool.query(
+          `SELECT 1 FROM users WHERE LOWER(email) = $1 AND id <> $2`,
+          [email, me.id]
+        );
+        if (taken.rowCount > 0) {
+          return res.status(409).json({ ok: false, error: "El correo ya esta registrado" });
+        }
+        updates.email = email;
+      }
+    }
+
+    const keys = Object.keys(updates);
+    if (keys.length === 0) {
+      return bad("No se envio ningun campo valido para actualizar");
+    }
+
+    // Las columnas salen de la lista blanca de arriba, nunca del cliente
+    const sets   = keys.map((k, i) => `${k} = $${i + 1}`).join(", ");
+    const values = keys.map((k) => updates[k]);
+    const result = await pool.query(
+      `UPDATE users SET ${sets} WHERE id = $${keys.length + 1}
+       RETURNING ${PROFILE_FIELDS}`,
+      [...values, me.id]
+    );
+
+    return res.json({ ok: true, user: result.rows[0] });
+  } catch (err) {
+    if (err.code === "23505") {
+      // Carrera con otro registro usando el mismo correo
+      return res.status(409).json({ ok: false, error: "El correo ya esta registrado" });
+    }
+    console.error("UPDATE PROFILE ERROR:", err);
+    return res.status(500).json({ ok: false, error: "Error actualizando perfil" });
+  }
+};
